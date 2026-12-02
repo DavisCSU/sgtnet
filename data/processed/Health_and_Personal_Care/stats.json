@@ -1,0 +1,39 @@
+{
+  "category": "Health_and_Personal_Care",
+  "min_user": 3,
+  "min_brand": 3,
+  "seed": 2026,
+  "raw_reviews": 481531,
+  "filtered_interactions": 6371,
+  "users": 964,
+  "brands": 854,
+  "mean_rating": 4.246575629152932,
+  "median_pairs_per_user": 4.0,
+  "split_ratio": {
+    "train": 0.753,
+    "test": 0.151,
+    "valid": 0.096
+  },
+  "scales": {
+    "4000": {
+      "total": 4000,
+      "train": 3049,
+      "valid": 378,
+      "test": 573,
+      "users": 573,
+      "brands": 836,
+      "test_rows_with_train_user": 573,
+      "test_rows_with_train_brand": 535
+    },
+    "8000": {
+      "total": 6371,
+      "train": 4796,
+      "valid": 611,
+      "test": 964,
+      "users": 964,
+      "brands": 854,
+      "test_rows_with_train_user": 964,
+      "test_rows_with_train_brand": 951
+    }
+  }
+}
