@@ -125,8 +125,13 @@ def make_model(method: str, split: SplitData, cfg: TrainConfig, seed: int):
         return SGTNet(split.n_users, split.n_brands, dim=cfg.dim, hidden=cfg.hidden,
                       dropout=cfg.dropout, use_gda=True, brand_branch="linear", n_cov=n_cov,
                       gda_kwargs=gda_kwargs)
-    from .baselines import build_torch_model
-    # the factory also installs the propagation graph for LightGCN
+    try:
+        from .baselines import build_torch_model
+    except ImportError as exc:  # baseline implementations are not part of this release
+        raise SystemExit(
+            f"method {method!r} needs the baseline implementations, which are not "
+            "distributed with this repository"
+        ) from exc
     return build_torch_model(method, split, dim=cfg.dim, hidden=cfg.hidden,
                              dropout=cfg.dropout, n_cov=n_cov)
 
@@ -320,8 +325,14 @@ def train_torch(model, split: SplitData, cfg: TrainConfig, seed: int,
 
 
 def run_tabular(method: str, split: SplitData, seed: int, mode: str = "target") -> dict:
-    from .baselines import (fit_predict_lgbm, fit_predict_lgbm_native,
-                            fit_predict_lightfm, fit_predict_xgb)
+    try:
+        from .baselines import (fit_predict_lgbm, fit_predict_lgbm_native,
+                                fit_predict_lightfm, fit_predict_xgb)
+    except ImportError as exc:  # baseline implementations are not part of this release
+        raise SystemExit(
+            f"method {method!r} needs the baseline implementations, which are not "
+            "distributed with this repository"
+        ) from exc
     if method == "XGBoost":
         return fit_predict_xgb(split, mode=mode, seed=seed)
     if method == "LightGBM":
