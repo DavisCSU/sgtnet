@@ -19,10 +19,9 @@ python -m src.download_data --category All_Beauty
 python -m src.data_prep --category All_Beauty --scales 1000,2000,4000,8000
 ```
 
-## Code layout
+## Layout
 
 | Path | Content |
 |---|---|
 | `src/` | data pipeline, SKP, GDA, TPO and the training engine |
 | `experiments/` | main comparison driver |
-| `analysis/` | table and figure generation |
