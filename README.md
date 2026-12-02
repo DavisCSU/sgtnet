@@ -10,14 +10,11 @@ pip install -r requirements.txt
 
 ## Data
 
-The review data are not redistributed here; download them from the public source and run the preparation script:
+The review data are not redistributed here. They are publicly available at:
 
 - Amazon Reviews 2023: https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023
 
-```bash
-python -m src.download_data --category All_Beauty
-python -m src.data_prep --category All_Beauty --scales 1000,2000,4000,8000
-```
+The scripts that download the raw files and build the brand-level tables are in `src/`.
 
 ## Layout
 
