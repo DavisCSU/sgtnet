@@ -20,12 +20,13 @@ import pandas as pd
 import torch
 import torch.nn as nn
 
-from .dataio import SplitData, load_split, inject_rating_noise, covariates, COV_COLS
+from .dataio import (SplitData, load_split, inject_rating_noise, covariates, COV_COLS,
+                     with_kf_level)
 from .metrics import regression_metrics
 from .optim import build_optimizer, is_custom
 from .utils import RunSpec, set_seed, get_device, save_run, count_parameters
 
-TORCH_METHODS = {"SGTNet", "NCF", "SKP", "Sparse", "KFBrand", "KFGDA", "GDA", "TPO", "SGTNet-noTPO",
+TORCH_METHODS = {"SGTNet", "NCF", "SKP", "Sparse", "SE", "CA", "CBAM", "TA", "MHA", "NoAttn", "SMA", "WMA", "KFBrand", "KFGDA", "GDA", "TPO", "SGTNet-noTPO",
                  "DNN", "DeepFM", "xDeepFM", "MF", "LightGCN"}
 TABULAR_METHODS = {"XGBoost", "LightGBM", "LightGBM-native"}
 OTHER_METHODS = {"LightFM"}
@@ -61,6 +62,12 @@ class TrainConfig:
     kf_beta: float = 0.0
     kf_freeze: int = 0
     kf_gain: int = 0
+    kf_q0: float = 0.05
+    kf_q1: float = 0.02
+    kf_R: float = 0.5
+    kf_P0: float = 1.0
+    kf_cap: float = 365.0
+    step_scales: tuple = (0.5, 0.75, 1.0, 1.5, 2.0)
     kf_q: float = 0.01
     kf_r: float = 0.1
     kf_p0: float = 1.0
@@ -117,21 +124,32 @@ def make_model(method: str, split: SplitData, cfg: TrainConfig, seed: int):
         return SGTNet(split.n_users, split.n_brands, dim=cfg.dim, hidden=cfg.hidden,
                       dropout=cfg.dropout, use_gda=False, brand_branch="sparse", n_cov=n_cov,
                       skp_kwargs={"sparsity": cfg.sparsity})
+    if method in {"SMA", "WMA"}:
+        return SGTNet(split.n_users, split.n_brands, dim=cfg.dim, hidden=cfg.hidden,
+                      dropout=cfg.dropout, use_gda=False,
+                      brand_branch=method.lower(), n_cov=n_cov,
+                      skp_kwargs=skp_kwargs)
     if method == "SKP":
         return SGTNet(split.n_users, split.n_brands, dim=cfg.dim, hidden=cfg.hidden,
                       dropout=cfg.dropout, use_gda=False, brand_branch="skp", n_cov=n_cov,
                       skp_kwargs=skp_kwargs)
+    if method in {"SE", "CA", "CBAM", "TA", "MHA", "NoAttn"}:
+        return SGTNet(split.n_users, split.n_brands, dim=cfg.dim, hidden=cfg.hidden,
+                      dropout=cfg.dropout, use_gda=True, brand_branch="linear", n_cov=n_cov,
+                      user_attn={"SE": "se", "CA": "ca", "CBAM": "cbam", "TA": "ta",
+                                 "MHA": "mha", "NoAttn": "none"}[method])
     if method == "GDA":
         return SGTNet(split.n_users, split.n_brands, dim=cfg.dim, hidden=cfg.hidden,
                       dropout=cfg.dropout, use_gda=True, brand_branch="linear", n_cov=n_cov,
                       gda_kwargs=gda_kwargs)
     try:
         from .baselines import build_torch_model
-    except ImportError as exc:  # baseline implementations are not part of this release
+    except ImportError as exc:  # baseline implementations are not distributed here
         raise SystemExit(
             f"method {method!r} needs the baseline implementations, which are not "
             "distributed with this repository"
         ) from exc
+    # the factory also installs the propagation graph for LightGCN
     return build_torch_model(method, split, dim=cfg.dim, hidden=cfg.hidden,
                              dropout=cfg.dropout, n_cov=n_cov)
 
@@ -207,7 +225,8 @@ def train_torch(model, split: SplitData, cfg: TrainConfig, seed: int,
                           max_steps=cfg.epochs * max(1, len(train_df) // cfg.batch_size + 1),
                           population=cfg.population, sigma=cfg.sigma,
                           pop_every=cfg.pop_every, betas=cfg.betas, trust=cfg.trust,
-                          local=cfg.tpo_local, mode=cfg.tpo_mode)
+                          local=cfg.tpo_local, mode=cfg.tpo_mode,
+                          step_scales=tuple(cfg.step_scales))
     criterion = nn.MSELoss()
 
     n = len(train_df)
@@ -225,6 +244,9 @@ def train_torch(model, split: SplitData, cfg: TrainConfig, seed: int,
     use_cov = (bool(getattr(cfg, "use_covariates", 0)) and len(COV_COLS) > 0
                and getattr(model, "n_cov", 0) > 0)
     if use_cov:
+        if getattr(cfg, "kf_level", 1):
+            split = with_kf_level(split, q0=cfg.kf_q0, q1=cfg.kf_q1, r=cfg.kf_R,
+                                  p0=cfg.kf_P0, cap=cfg.kf_cap)
         cov_tr, cov_va, cov_te = covariates(split, bool(getattr(cfg, "kf_level", 1)))
     train_t = torch.as_tensor(train_df["uid"].to_numpy(), dtype=torch.long)
     train_b = torch.as_tensor(train_df["bid"].to_numpy(), dtype=torch.long)
@@ -328,7 +350,7 @@ def run_tabular(method: str, split: SplitData, seed: int, mode: str = "target") 
     try:
         from .baselines import (fit_predict_lgbm, fit_predict_lgbm_native,
                                 fit_predict_lightfm, fit_predict_xgb)
-    except ImportError as exc:  # baseline implementations are not part of this release
+    except ImportError as exc:  # baseline implementations are not distributed here
         raise SystemExit(
             f"method {method!r} needs the baseline implementations, which are not "
             "distributed with this repository"
@@ -376,6 +398,17 @@ def run_one(method: str, scale: int, seed: int, category: str = "All_Beauty",
     return result
 
 
+def _limit_torch_threads(n: int) -> None:
+    try:
+        torch.set_num_threads(max(1, int(n)))
+    except Exception:
+        pass
+    try:
+        torch.set_num_interop_threads(1)
+    except Exception:
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--method", required=True)
@@ -399,6 +432,7 @@ def main():
                     help="override any TrainConfig field, e.g. --set population=7")
     args = ap.parse_args()
 
+    _limit_torch_threads(args.threads)
     cfg = TrainConfig(epochs=args.epochs, patience=args.patience, lr=args.lr,
                       weight_decay=args.wd, batch_size=args.batch, dim=args.dim,
                       torch_threads=args.threads)

@@ -17,6 +17,7 @@ import torch
 import torch.nn as nn
 
 from .gda import GDA, IdentityGate
+from .attention import CA, CBAM, IdentityGate, MHABlock, SEBlock, TA
 from .kalman_brand import KalmanBrandSmoother
 from .skp import SKP, SparseMLP, MovingAverageProjection
 
@@ -36,7 +37,8 @@ class SGTNet(nn.Module):
                  hidden: tuple = (64, 32), dropout: float = 0.2,
                  use_gda: bool = True, brand_branch: str = "skp",
                  gda_kwargs: dict | None = None, skp_kwargs: dict | None = None,
-                 score_range: tuple = (1.0, 5.0), n_cov: int = 0):
+                 score_range: tuple = (1.0, 5.0), n_cov: int = 0,
+                 user_attn: str = "gda"):
         super().__init__()
         self.dim = dim
         self.n_cov = int(n_cov)
@@ -51,7 +53,22 @@ class SGTNet(nn.Module):
 
         gda_kwargs = dict(gda_kwargs or {})
         skp_kwargs = dict(skp_kwargs or {})
-        self.gda = GDA(dim, **gda_kwargs) if use_gda else IdentityGate()
+        if not use_gda:
+            self.gda = IdentityGate(dim)
+        elif user_attn == "se":
+            self.gda = SEBlock(dim)
+        elif user_attn == "ca":
+            self.gda = CA(dim)
+        elif user_attn == "cbam":
+            self.gda = CBAM(dim)
+        elif user_attn == "ta":
+            self.gda = TA(dim)
+        elif user_attn == "mha":
+            self.gda = MHABlock(dim)
+        elif user_attn == "none":
+            self.gda = IdentityGate(dim)
+        else:
+            self.gda = GDA(dim, **gda_kwargs)
 
         if brand_branch == "kf_brand":
             allowed = {k: v for k, v in skp_kwargs.items()

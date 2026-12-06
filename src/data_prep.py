@@ -279,7 +279,10 @@ def main():
 
     split_df = temporal_split(pairs) if args.temporal else user_stratified_split(pairs, args.seed)
     if args.temporal:
-        split_df["brand_kf_level"] = causal_brand_level(split_df)
+        # The Kalman level is *not* computed here: it is estimated inside each
+        # subset at load time (dataio.load_split), so that the sample-size
+        # subsets never see information from the full corpus.
+        pass
     split_df.to_csv(os.path.join(out_dir, "brand_level_split.csv"), index=False)
     ratios = split_df["split"].value_counts(normalize=True).round(3).to_dict()
     print("realized split ratio:", ratios, flush=True)

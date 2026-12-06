@@ -68,6 +68,67 @@ def covariates(split, use_kf_level: bool = True) -> tuple:
     return tuple(out)
 
 
+def kf_level_frames(train: pd.DataFrame, valid: pd.DataFrame, test: pd.DataFrame,
+                    q0: float = 0.05, q1: float = 0.02, r: float = 0.5,
+                    p0: float = 1.0, cap: float = 365.0,
+                    init_level: float = 4.0) -> tuple:
+    """Causal per-brand Kalman level, computed from *this split's* training rows.
+
+    The three frames are concatenated, sorted by review timestamp and scanned
+    once.  Every row receives the prior estimate (the level built from strictly
+    earlier training interactions of the same brand); only training rows update
+    the state.  Computing the level inside the split, rather than from the full
+    corpus, keeps the sample-size experiments honest: a 1,000-interaction subset
+    estimates its brand states from those 1,000 interactions and from nothing
+    else.
+    """
+    frames = []
+    for name, f in (("train", train), ("valid", valid), ("test", test)):
+        g = f.copy()
+        g["__src"] = name
+        frames.append(g)
+    allrows = pd.concat(frames, ignore_index=True)
+    ts = allrows["last_ts"].to_numpy(dtype=float)
+    rating = allrows["rating"].to_numpy(dtype=float)
+    brand = allrows["brand_key"].to_numpy()
+    is_train = (allrows["__src"] == "train").to_numpy()
+    order = np.argsort(ts, kind="mergesort")
+
+    level = np.full(len(allrows), float(init_level), dtype=float)
+    x, P, last = {}, {}, {}
+    for i in order:
+        b = brand[i]
+        t = float(ts[i])
+        xb = x.get(b, init_level)
+        Pb = P.get(b, p0)
+        if b in last:
+            days = max(0.0, (t - last[b]) / 86_400_000.0)
+            Pb = Pb + q1 * min(days, cap)
+        level[i] = xb
+        if is_train[i]:
+            K = Pb / (Pb + r)
+            x[b] = xb + K * (rating[i] - xb)
+            P[b] = (1.0 - K) * Pb + q0
+            last[b] = t
+
+    allrows["brand_kf_level"] = level
+    out = []
+    for name, f in (("train", train), ("valid", valid), ("test", test)):
+        g = allrows[allrows["__src"] == name].drop(columns="__src")
+        g.index = f.index
+        out.append(g)
+    return tuple(out)
+
+
+def with_kf_level(split, q0: float = 0.05, q1: float = 0.02, r: float = 0.5,
+                  p0: float = 1.0, cap: float = 365.0):
+    """Return a copy of the split whose Kalman level is recomputed in-split."""
+    import dataclasses
+    tr, va, te = kf_level_frames(split.train, split.valid, split.test,
+                                 q0=q0, q1=q1, r=r, p0=p0, cap=cap)
+    return dataclasses.replace(split, train=tr, valid=va, test=te)
+
+
 def _attach_train_statistics(train: pd.DataFrame, others: list[pd.DataFrame]):
     """Shrunk user/brand means and activity counts, estimated on train only."""
     mu = float(train["rating"].mean())
@@ -119,6 +180,16 @@ def load_split(category: str, scale: int, data_dir: str = "data/processed") -> S
         return f
 
     train, valid, test = encode(train), encode(valid), encode(test)
+
+    # The Kalman level is estimated inside this subset, from its own training
+    # rows only, so that a 1,000-interaction subset cannot borrow information
+    # from the rest of the corpus.  Neural models may recompute it with tuned
+    # parameters (see train.with_kf_level); tree models use this column as is.
+    level_tr, level_va, level_te = kf_level_frames(train, valid, test)
+    train = level_tr
+    valid = level_va
+    test = level_te
+
     return SplitData(
         category=category, scale=scale,
         train=train, valid=valid, test=test,
